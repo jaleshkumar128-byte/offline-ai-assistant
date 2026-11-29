@@ -4,6 +4,8 @@ import ollama
 import json
 import os
 import math
+import re
+import urllib.request
 
 import database
 from pdf_reader import extract_text_from_pdf
@@ -24,6 +26,24 @@ VECTOR_FILE = "vector_store.json"
 
 CHAT_MODEL = "llama3.2:1b"
 EMBED_MODEL = "nomic-embed-text"
+GROQ_MODEL = "openai/gpt-oss-20b"
+
+
+def get_groq_api_key():
+    """Read the optional hosted-model key from env or Streamlit secrets."""
+    api_key = os.environ.get("GROQ_API_KEY", "").strip()
+    if api_key:
+        return api_key
+
+    try:
+        return str(st.secrets.get("GROQ_API_KEY", "")).strip()
+    except Exception:
+        # Local runs without secrets should continue to use Ollama.
+        return ""
+
+
+def hosted_model_enabled():
+    return bool(get_groq_api_key())
 
 
 # ==================================================
@@ -219,9 +239,11 @@ def process_pdf(uploaded_pdf):
 
         progress = st.progress(0)
 
+        use_hosted_model = hosted_model_enabled()
+
         for i, chunk in enumerate(chunks):
 
-            embedding = get_embedding(chunk)
+            embedding = None if use_hosted_model else get_embedding(chunk)
 
             new_chunks.append({
 
@@ -241,7 +263,8 @@ def process_pdf(uploaded_pdf):
 
         st.session_state.pdf_names.append(uploaded_pdf.name)
 
-        save_vector_store()
+        if not use_hosted_model:
+            save_vector_store()
 
         st.success(
             f"{uploaded_pdf.name} processed successfully! "
@@ -291,6 +314,32 @@ def search_pdf(question, top_k=4):
 
     if not stored_data:
         return []
+
+    if hosted_model_enabled():
+        query_terms = set(re.findall(r"\w+", question.lower()))
+        results = []
+
+        for index, item in enumerate(stored_data):
+            text = item.get("text", "")
+            text_terms = re.findall(r"\w+", text.lower())
+            if not text_terms:
+                continue
+
+            term_counts = {}
+            for term in text_terms:
+                term_counts[term] = term_counts.get(term, 0) + 1
+
+            score = sum(term_counts.get(term, 0) for term in query_terms)
+            if score:
+                results.append({
+                    "chunk_id": item.get("chunk_id", index),
+                    "source": item.get("source", "Uploaded PDF"),
+                    "text": text,
+                    "score": score / math.sqrt(len(text_terms))
+                })
+
+        results.sort(key=lambda result: result["score"], reverse=True)
+        return results[:top_k]
 
     question_embedding = get_embedding(question)
 
@@ -434,14 +483,29 @@ PDF CONTEXT:
 
         })
 
-        response = ollama.chat(
+        api_key = get_groq_api_key()
+        if api_key:
+            request_body = json.dumps({
+                "model": GROQ_MODEL,
+                "messages": messages,
+                "temperature": 0.4
+            }).encode("utf-8")
+            request = urllib.request.Request(
+                "https://api.groq.com/openai/v1/chat/completions",
+                data=request_body,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json"
+                },
+                method="POST"
+            )
 
-            model=CHAT_MODEL,
+            with urllib.request.urlopen(request, timeout=90) as response:
+                result = json.loads(response.read().decode("utf-8"))
 
-            messages=messages
+            return result["choices"][0]["message"]["content"]
 
-        )
-
+        response = ollama.chat(model=CHAT_MODEL, messages=messages)
         return response["message"]["content"]
 
     except Exception as e:
@@ -455,9 +519,10 @@ PDF CONTEXT:
 
 def start_new_chat():
 
-    conversation_id = database.create_conversation(
-        "New Chat"
-    )
+    if hosted_model_enabled():
+        conversation_id = "hosted-session"
+    else:
+        conversation_id = database.create_conversation("New Chat")
 
     st.session_state.conversation_id = conversation_id
 
@@ -470,21 +535,25 @@ def start_new_chat():
 
 if st.session_state.conversation_id is None:
 
-    conversations = database.get_conversations()
-
-    if conversations:
-
-        first = conversations[0]
-
-        st.session_state.conversation_id = first["id"]
-
-        st.session_state.messages = database.load_messages(
-            first["id"]
-        )
-
+    if hosted_model_enabled():
+        st.session_state.conversation_id = "hosted-session"
+        st.session_state.messages = []
     else:
+        conversations = database.get_conversations()
 
-        start_new_chat()
+        if conversations:
+
+            first = conversations[0]
+
+            st.session_state.conversation_id = first["id"]
+
+            st.session_state.messages = database.load_messages(
+                first["id"]
+            )
+
+        else:
+
+            start_new_chat()
 
 
 # ==================================================
@@ -583,7 +652,7 @@ with st.sidebar:
 
             st.session_state.pdf_names = []
 
-            if os.path.exists(VECTOR_FILE):
+            if not hosted_model_enabled() and os.path.exists(VECTOR_FILE):
                 os.remove(VECTOR_FILE)
 
             st.success("All PDF data removed.")
@@ -599,7 +668,10 @@ with st.sidebar:
     # CHAT HISTORY
     st.subheader("💬 Chat History")
 
-    conversations = database.get_conversations()
+    conversations = [] if hosted_model_enabled() else database.get_conversations()
+
+    if hosted_model_enabled():
+        st.caption("Cloud chat history is private to this browser session.")
 
     for conversation in conversations:
 
@@ -661,6 +733,14 @@ else:
     subtitle = "Private • Offline • Powered by Ollama and RAG"
 
 
+if hosted_model_enabled():
+    subtitle = "Hosted AI powered by Groq"
+    st.info(
+        "Cloud mode sends prompts and relevant PDF text to Groq for "
+        "processing. Uploaded documents and chat history stay private "
+        "to each browser session."
+    )
+
 st.markdown(
     f'<div class="main-heading">{heading}</div>',
     unsafe_allow_html=True
@@ -712,15 +792,12 @@ if question:
 
     })
 
-    database.save_message(
-
-        st.session_state.conversation_id,
-
-        "user",
-
-        question
-
-    )
+    if not hosted_model_enabled():
+        database.save_message(
+            st.session_state.conversation_id,
+            "user",
+            question
+        )
 
     with st.chat_message("user"):
 
@@ -752,18 +829,15 @@ if question:
 
     })
 
-    database.save_message(
-
-        st.session_state.conversation_id,
-
-        "assistant",
-
-        answer
-
-    )
+    if not hosted_model_enabled():
+        database.save_message(
+            st.session_state.conversation_id,
+            "assistant",
+            answer
+        )
 
     # Update conversation title
-    if len(st.session_state.messages) == 2:
+    if not hosted_model_enabled() and len(st.session_state.messages) == 2:
 
         database.update_title(
 
