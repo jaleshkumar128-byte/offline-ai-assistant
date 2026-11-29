@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# Local chat data and user-provided documents/embeddings
+chat_history.db
+chat_history.db-*
+vector_store.json
+*.pdf
+
+# Local environment and editor files
+.env
+.streamlit/secrets.toml
+.idea/
+.vscode/
+Thumbs.db
