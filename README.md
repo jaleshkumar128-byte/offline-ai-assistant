@@ -2,6 +2,8 @@
 
 A Streamlit chatbot with two modes: private local inference with Ollama, or hosted inference with Groq for a public Streamlit deployment. It includes a general assistant, a Python coding assistant, chat history, and PDF question answering.
 
+**Live app:** [Open Offline AI Assistant](https://offline-ai-assistant-fv9qs8pjgy2xkernmw2ksw.streamlit.app/)
+
 ## Features
 
 - Chat locally with the `llama3.2:1b` model running on your computer.
@@ -57,20 +59,11 @@ Ollama must be running on the same computer while you use the app. The app norma
 
 Text-based PDFs work with the included `pypdf` dependency. Scanned PDFs need Poppler (`pdftoppm`) and Tesseract OCR. The current OCR helper is configured with a Windows Tesseract path (`C:\\Program Files\\Tesseract-OCR\\tesseract.exe`), so change `TESSERACT_PATH` in `pdf_reader.py` to match your installation on Windows; on macOS/Linux, configure the path for your system as well.
 
-## Deploy a public app
+## Streamlit deployment
 
-GitHub stores the source code. Use [Streamlit Community Cloud](https://share.streamlit.io/) to run it and get a public `streamlit.app` link.
+The app is deployed at the live link above using [Streamlit Community Cloud](https://share.streamlit.io/). At the time this README was updated, opening the link without a Streamlit login redirected to sign-in. To let anyone view it, set its sharing option to **This app is public and searchable** in the app's Streamlit settings.
 
-1. Create a Groq API key in the [Groq Console](https://console.groq.com/keys).
-2. Sign in to [Streamlit Community Cloud](https://share.streamlit.io/) with GitHub and authorize access to this public repository.
-3. Create an app from `jaleshkumar128-byte/offline-ai-assistant`, branch `master`, entrypoint `app.py`.
-4. In the app's advanced settings, add this secret, replacing the placeholder with your key:
-
-   ```toml
-   GROQ_API_KEY = "your-groq-api-key"
-   ```
-
-5. Deploy. Streamlit will provide a public app URL to share.
+The hosted chatbot uses Groq for inference. Its API key belongs in Streamlit's secret settings, never in this repository. If redeploying, configure `GROQ_API_KEY` in Streamlit secrets before launching the app. Streamlit hosts the interface; it does not replace the model API.
 
 The app uses Groq's hosted model in cloud mode and keeps each visitor's chat and uploaded PDF text in that visitor's browser session. Prompts and relevant PDF text are sent to Groq to generate answers. Local runs without `GROQ_API_KEY` continue to use Ollama. Never commit the API key to GitHub.
 
